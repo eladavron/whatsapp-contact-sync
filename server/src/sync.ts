@@ -10,6 +10,8 @@ import { sendEvent, sendMessageAndWait } from "./ws";
 import { SimpleContact } from "./interfaces";
 import { getFromCache } from "./cache";
 import { inferRegion, matchCandidates } from "./phone";
+import { dataDir } from "./config";
+import { SyncHistory } from "./syncHistory";
 
 const getGooglePhotoAsBase64 = async (googleContact: SimpleContact): Promise<string | null> => {
   if (!googleContact.photoUrl) {
@@ -65,6 +67,15 @@ export async function initSync(id: string, syncOptions: SyncOptions) {
   // contacts saved without a `+CC` prefix.
   const region = inferRegion(whatsappClient.info?.wid?.user);
 
+  // With DATA_DIR set, contacts already synced (or kept) with their current
+  // WhatsApp photo are skipped unless the user asked to re-sync them.
+  const whatsappUser = whatsappClient.info?.wid?.user;
+  const history =
+    dataDir && whatsappUser
+      ? await SyncHistory.load(dataDir, whatsappUser)
+      : undefined;
+  const resync = syncOptions.resync === "true";
+
   const isManualSync = syncOptions.manual_sync === "true";
 
   // For some reason all of the contacts that don't have a photo are at the beginning of the array.
@@ -102,6 +113,11 @@ export async function initSync(id: string, syncOptions: SyncOptions) {
         consecutiveUnavailable = 0;
         if (photo === null) break;
 
+        if (!resync && history?.isSynced(googleContact.id, photo)) {
+          photo = null; // Don't show a skipped contact in the progress preview.
+          break;
+        }
+
         await limiter.removeTokens(1);
 
         if (isManualSync) {
@@ -128,6 +144,10 @@ export async function initSync(id: string, syncOptions: SyncOptions) {
         } else {
           await updateContactPhoto(gAuth, googleContact.id, photo);
         }
+
+        // Also recorded when the user keeps the existing photo, so they aren't
+        // asked again about the same WhatsApp photo.
+        await history?.record(googleContact.id, photo);
 
         syncCount++;
 
